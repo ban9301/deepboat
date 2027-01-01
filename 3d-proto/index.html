@@ -13,11 +13,12 @@
     text-shadow:0 1px 3px rgba(0,0,0,.8);opacity:.92;}
   #hud b{color:#ffd75e;}
   #title{position:absolute;top:8px;right:10px;color:#8fa8d8;font-size:11px;pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,.8);}
-  .pad{position:absolute;bottom:0;height:46%;display:flex;align-items:flex-end;gap:14px;padding:0 16px 20px;box-sizing:border-box;}
+  .pad{position:absolute;bottom:0;height:46%;display:flex;align-items:flex-end;gap:14px;padding:0 16px 20px;box-sizing:border-box;touch-action:none;}
   #padL{left:0;}
   #padR{right:0;}
   .btn{width:64px;height:64px;border-radius:50%;background:rgba(30,42,80,.45);border:2px solid rgba(160,190,255,.55);
-    color:#eaf1ff;font-size:24px;display:flex;align-items:center;justify-content:center;pointer-events:auto;}
+    color:#eaf1ff;font-size:24px;display:flex;align-items:center;justify-content:center;pointer-events:auto;
+    touch-action:none;-webkit-tap-highlight-color:transparent;}
   .btn.on{background:rgba(255,215,94,.55);border-color:#ffd75e;}
   .btn.big{width:76px;height:76px;font-size:15px;font-weight:700;}
   @media (hover:hover) and (pointer:fine){ .pad{opacity:.35;} }
@@ -269,12 +270,33 @@ addEventListener('keydown', e=>{
 addEventListener('keyup', e=>{ if (KEY[e.code]) input[KEY[e.code]] = false; });
 function bindBtn(id, on, off){
   const el = document.getElementById(id);
-  const dn = e=>{ e.preventDefault(); el.classList.add('on'); on(); };
-  const up = e=>{ e.preventDefault(); el.classList.remove('on'); off && off(); };
-  el.addEventListener('pointerdown', dn);
-  el.addEventListener('pointerup', up);
-  el.addEventListener('pointerleave', up);
-  el.addEventListener('pointercancel', up);
+  // 逐個 pointer/touch id 追蹤旗標，最後一隻手指放開先清。
+  // 唔好淨靠 Pointer Events：iOS WebKit 手勢接管會即派 pointercancel，舊 code 將 cancel 當放手，
+  // 旗標同幀 set 完即清，主迴圈永遠 sample 唔到 → 撳落去唔郁（2027-01-02 教訓五）。
+  // Pointer + Touch（passive:false 先 preventDefault 到）+ 滑鼠三路並行，互為後備。
+  const active = new Set();
+  const press = key=>{
+    if (active.has(key)) return;
+    const first = active.size===0;
+    active.add(key); el.classList.add('on');
+    if (first) on();
+  };
+  const release = key=>{
+    if (!active.delete(key)) return;
+    if (active.size===0){ el.classList.remove('on'); off && off(); }
+  };
+  const clearAll = ()=>{ if (active.size){ active.clear(); el.classList.remove('on'); off && off(); } };
+  el.addEventListener('pointerdown', e=>{ e.preventDefault(); try{ el.setPointerCapture(e.pointerId); }catch(_){ } press('p'+e.pointerId); });
+  el.addEventListener('pointerup', e=>{ e.preventDefault(); release('p'+e.pointerId); });
+  el.addEventListener('pointercancel', e=>{ release('p'+e.pointerId); });
+  el.addEventListener('touchstart', e=>{ e.preventDefault(); for (const t of e.changedTouches) press('t'+t.identifier); }, { passive:false });
+  el.addEventListener('touchend', e=>{ e.preventDefault(); for (const t of e.changedTouches) release('t'+t.identifier); }, { passive:false });
+  el.addEventListener('touchcancel', e=>{ for (const t of e.changedTouches) release('t'+t.identifier); });
+  el.addEventListener('mousedown', e=>{ e.preventDefault(); press('mouse'); });
+  el.addEventListener('mouseup', ()=>release('mouse'));
+  el.addEventListener('mouseleave', ()=>release('mouse'));
+  el.addEventListener('contextmenu', e=>e.preventDefault());
+  addEventListener('blur', clearAll);
 }
 bindBtn('bLeft',  ()=>input.left=true,  ()=>input.left=false);
 bindBtn('bRight', ()=>input.right=true, ()=>input.right=false);
