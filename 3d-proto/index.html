@@ -209,42 +209,129 @@ function buildDummy(){
   return { group:g, mats };
 }
 
-// ===== 粒子（打擊火花 / KO 爆）=====
+// ===== VFX 斬擊特效（弧帶＋火花；判定同特效分開，特效畫幾闊都唔影響命中）=====
+const VFX = { // 參數表：調手感只改呢度，唔好入函數搵魔術數字
+  arcRIn:.40, arcRMid:.71, arcROut:1.02, // 弧帶半徑（內／中／外）
+  arcMaxSweep:1.92,                      // 弧幅上限 ≈110°
+  arcLife:.24, arcPeak:.9, arcSeg:28,    // 生命周期（ease-out 淡出）／峯值透明度／弧段數
+  arcCY:1.46, arcZ:.13,                  // 弧心高度（膊頭位）／z（劍平面前方少少）
+  sparkMin:10, sparkMax:16,              // 每次命中火花數
+  sparkSpdMin:2.2, sparkSpdMax:4.0,      // 火花初速範圍
+  sparkLifeMin:.22, sparkLifeMax:.38,    // 火花壽命範圍
+};
+
+// --- 命中火花（池化 Points，上限 PMAX，熱迴圈零 new）---
 const PMAX = 90;
 const pGeo = new THREE.BufferGeometry();
 const pPos = new Float32Array(PMAX*3);
+const pCol = new Float32Array(PMAX*3);
 pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-const points = new THREE.Points(pGeo, new THREE.PointsMaterial({ color:0xffd75e, size:.14, transparent:true, opacity:.95 }));
+pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+const points = new THREE.Points(pGeo, new THREE.PointsMaterial({ size:.075, vertexColors:true, transparent:true, opacity:.95, blending:THREE.AdditiveBlending, depthWrite:false }));
 points.frustumCulled = false; scene.add(points);
-const parts = Array.from({length:PMAX}, ()=>({ life:0, vx:0, vy:0, vz:0, x:0, y:-99, z:0 }));
+const parts = Array.from({length:PMAX}, ()=>({ life:0, ml:1, vx:0, vy:0, vz:0, x:0, y:-99, z:0 }));
 let pNext = 0;
-function burst(x,y,n,spread=3.4,up=2.4){
+function burst(x,y,n,spread=3.4,up=2.4){ // 徑向爆（KO／重生用）
   for (let i=0;i<n;i++){
     const p = parts[pNext]; pNext = (pNext+1)%PMAX;
-    p.x=x; p.y=y; p.z=0; p.life=.32+Math.random()*.2;
+    p.x=x; p.y=y; p.z=0; p.life=.32+Math.random()*.2; p.ml=p.life;
     const a = Math.random()*Math.PI*2, s = (0.4+Math.random())*spread;
     p.vx = Math.cos(a)*s; p.vy = Math.sin(a)*s*.7 + up*Math.random(); p.vz = (Math.random()-.5)*1.2;
   }
 }
-function stepParts(dt){
+function spawnSparks(x,y,dir){ // 命中火花：沿擊飛方向 ±35° 散開，10–16 粒入池
+  const n = VFX.sparkMin + (Math.random()*(VFX.sparkMax-VFX.sparkMin+1)|0);
+  const base = dir>0 ? 0 : Math.PI;
+  for (let i=0;i<n;i++){
+    const p = parts[pNext]; pNext = (pNext+1)%PMAX;
+    const a = base + (Math.random()-.5)*1.22, s = VFX.sparkSpdMin + Math.random()*(VFX.sparkSpdMax-VFX.sparkSpdMin);
+    p.x=x; p.y=y; p.z=0;
+    p.life = VFX.sparkLifeMin + Math.random()*(VFX.sparkLifeMax-VFX.sparkLifeMin); p.ml = p.life;
+    p.vx = Math.cos(a)*s; p.vy = Math.sin(a)*s + .3; p.vz = (Math.random()-.5)*1.2;
+  }
+}
+function stepParts(dt){ // 粒子池步進＋逐粒顏色（#ffd76a→#ff9a3c 再衰減到黑，additive 下黑＝透明）
   for (let i=0;i<PMAX;i++){
     const p = parts[i];
     if (p.life>0){ p.life-=dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.z+=p.vz*dt; p.vy-=9*dt; if(p.life<=0) p.y=-99; }
     pPos[i*3]=p.x; pPos[i*3+1]=p.y; pPos[i*3+2]=p.z;
+    const f = p.life>0 ? Math.max(0, p.life/p.ml) : 0;
+    pCol[i*3] = f; pCol[i*3+1] = (.604+.239*f)*f; pCol[i*3+2] = (.235+.181*f)*f;
   }
   pGeo.attributes.position.needsUpdate = true;
+  pGeo.attributes.color.needsUpdate = true;
 }
 
-// 斬擊弧光
-const slash = new THREE.Mesh(new THREE.RingGeometry(.55, 1.05, 20, 1, 0, 1.9),
-  new THREE.MeshBasicMaterial({ color:0xbfe3ff, transparent:true, opacity:0, side:THREE.DoubleSide, depthWrite:false }));
-slash.visible = false; scene.add(slash);
+// --- 斬擊弧帶（跟實際劍角掃出，vertex 色漸變＋additive，0.24s 淡出）---
+const ARC_RAD = [VFX.arcRIn, VFX.arcRMid, VFX.arcROut];
+const ARC_ROW = [.45, 1, .5]; // 半徑方向亮度：中段最光，內外緣漸暗
+const arcGeo = new THREE.BufferGeometry();
+const arcPos = new Float32Array((VFX.arcSeg+1)*3*3);
+const arcCol = new Float32Array((VFX.arcSeg+1)*3*3);
+{
+  const idx = [];
+  const cDark=[.01,.03,.08], cMain=[.62,.82,1], cHot=[1,1,1]; // 沿弧：尾暗 → 主色 #9fd0ff → 前緣近白
+  for (let i=0;i<=VFX.arcSeg;i++){
+    const u = i/VFX.arcSeg;
+    const base = u<.7 ? cDark.map((c,k)=>c+(cMain[k]-c)*(u/.7)) : cMain.map((c,k)=>c+(cHot[k]-c)*((u-.7)/.3));
+    for (let r=0;r<3;r++){
+      const k = (i*3+r)*3;
+      arcCol[k]=base[0]*ARC_ROW[r]; arcCol[k+1]=base[1]*ARC_ROW[r]; arcCol[k+2]=base[2]*ARC_ROW[r];
+      if (i<VFX.arcSeg && r<2){ const a=i*3+r, b=(i+1)*3+r; idx.push(a,b,a+1, b,b+1,a+1); }
+    }
+  }
+  arcGeo.setIndex(idx);
+}
+arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPos, 3));
+arcGeo.setAttribute('color', new THREE.BufferAttribute(arcCol, 3));
+const slash = new THREE.Mesh(arcGeo, new THREE.MeshBasicMaterial({ vertexColors:true, transparent:true, opacity:0, side:THREE.DoubleSide, depthWrite:false, blending:THREE.AdditiveBlending }));
+slash.position.set(0,-99,0); slash.frustumCulled = false; slash.renderOrder = 10; scene.add(slash); // 開頁即喺畫面外出一幀＝shader 預熱，第一次揮劍唔卡
+const slashState = { on:false, age:0, start:0, cur:0 };
+function bladeAngle(P){ // 劍刃實際角度：由 joint 現值（torso+膊+肘累積 z）計，唔係寫死 offset
+  const th = P.J.torso.rotation.z + P.J.shR.rotation.z + P.J.elR.rotation.z;
+  const a = Math.atan2(-Math.cos(th), Math.sin(th));
+  return P.face>0 ? a : Math.PI - a;
+}
+function spawnSlash(){ // active 第一幀出弧：記低嗰刻劍角做弧尾
+  slashState.on = true; slashState.age = 0;
+  slashState.start = slashState.cur = bladeAngle(player);
+  slash.visible = true;
+}
+function buildArc(a0, a1){ // 弧帶 positions：a0 弧尾（舊）→ a1 弧頭（現劍角）
+  for (let i=0;i<=VFX.arcSeg;i++){
+    const a = a0 + (a1-a0)*(i/VFX.arcSeg), c = Math.cos(a), s = Math.sin(a);
+    for (let r=0;r<3;r++){
+      const k = (i*3+r)*3, rad = ARC_RAD[r];
+      arcPos[k]=c*rad; arcPos[k+1]=s*rad; arcPos[k+2]=0;
+    }
+  }
+  arcGeo.attributes.position.needsUpdate = true;
+}
+function updateVFX(dt){ // 弧帶生長＋淡出（hitstop 期間照行，凍結嘅只係攻受雙方）
+  const S = slashState; if (!S.on) return;
+  S.age += dt;
+  if (S.age >= VFX.arcLife){ S.on = false; slash.visible = false; return; }
+  // 成個 attack 期間都跟劍角：pose 有 ~100ms 混合，實際揮劍橫跨 active＋recovery，淨跟 active 嗰 0.09s 弧只掃到 ~0.2 rad（重演實測）
+  if (player.state==='attack'){
+    let cur = bladeAngle(player);
+    while (cur - S.start >  Math.PI) cur -= Math.PI*2;
+    while (cur - S.start < -Math.PI) cur += Math.PI*2;
+    S.cur = cur;
+  }
+  let a0 = S.start;
+  if (Math.abs(S.cur - a0) > VFX.arcMaxSweep) a0 = S.cur - Math.sign(S.cur - a0)*VFX.arcMaxSweep; // 弧幅封頂：弧頭永遠貼劍，弧尾截走舊嗰截
+  buildArc(a0, S.cur);
+  slash.position.set(player.x, player.y + VFX.arcCY, VFX.arcZ);
+  const ramp = Math.min(1, S.age/.03);
+  const fade = S.age<=.03 ? 1 : Math.pow(1-(S.age-.03)/(VFX.arcLife-.03), 1.7); // 峯值 .9 喺 ramp 完嗰刻，之後 ease-out 到 0
+  slash.material.opacity = VFX.arcPeak * ramp * fade;
+}
 
 // ===== 角色狀態 =====
 const GRAV = 26, MOVE = 5.2, JUMP_V = 10.5;
 const player = {
   ...buildKnight(), x:-2.6, y:0, vx:0, vy:0, face:1, ground:true,
-  state:'idle', t:0, runPh:0, atkDidHit:false, hurtT:0,
+  state:'idle', t:0, runPh:0, atkDidHit:false, slashSpawned:false, hurtT:0,
 };
 scene.add(player.group);
 const pShadow = makeBlobShadow(.5);
@@ -309,7 +396,7 @@ const ATK_TOTAL = ATK.startup + ATK.active + ATK.recovery;
 let hitstop = 0, shake = 0;
 
 function startAttack(){
-  player.state = 'attack'; player.t = 0; player.atkDidHit = false;
+  player.state = 'attack'; player.t = 0; player.atkDidHit = false; player.slashSpawned = false;
 }
 function startHurt(){
   if (player.state==='attack') return;
@@ -323,7 +410,7 @@ function hitDummy(){
   if (d.y > 0 || d.vy > 0) d.ground = false;
   d.hurtT = .3; d.flash = 1;
   hitstop = .07; shake = .12;                            // hitstop：攻受雙方一齊停
-  burst(d.x - player.face*.3, 1.35, 16);
+  spawnSparks(d.x - player.face*.3, 1.35, player.face);
 }
 
 // ===== 姿勢（程式動畫：joint 目標值 + blending）=====
@@ -420,17 +507,14 @@ function updatePlayer(dt){
     P.state = !P.ground ? 'jump' : (mv!==0 ? 'run' : 'idle');
   if (P.state==='run') P.runPh += dt * 11;
 
-  // 攻擊命中判定（active 幀、劍範圍）
+  // 攻擊命中判定（active 幀、劍範圍）— 判定同特效分開：呢度只負責判定＋觸發出弧
   if (inAtk && P.t>=ATK.startup && P.t<ATK.startup+ATK.active){
-    slash.visible = true;
-    slash.position.set(P.x + P.face*1.05, 1.35 + P.y, .1);
-    slash.rotation.z = P.face>0 ? -0.6 : Math.PI+0.6 - 1.9;
-    slash.material.opacity = .85;
+    if (!P.slashSpawned){ P.slashSpawned = true; spawnSlash(); }
     if (!P.atkDidHit){
       const dx = (dummy.x - P.x) * P.face, dy = Math.abs((dummy.y+1.2) - (P.y+1.2));
       if (dx > .35 && dx < 1.85 && dy < 1.3){ P.atkDidHit = true; hitDummy(); }
     }
-  } else { slash.visible = false; }
+  }
 
   poseKnight(P, dt);
   P.group.position.set(P.x, P.y, 0);
@@ -484,6 +568,7 @@ function loop(){
   requestAnimationFrame(loop);
   let dt = Math.min(clock.getDelta(), .033);
   stepParts(dt);
+  updateVFX(dt);
   if (shake>0) shake -= dt;
   // 鏡頭跟隨：以騎士為主；木人樁喺附近嗰陣輕輕帶埋入鏡，唔好跟到甩咗佢；
   // 跟隨範圍 clamp 喺舞台闊度內，唔好影到舞台外出面嘅虛空
@@ -515,6 +600,7 @@ function loop(){
       `鍵盤 ←→/AD 移・↑/W/空白 跳・J/F 攻擊・H 受擊示範`;
   }
 }
+renderer.compile(scene, camera); // shader 預熱：特效 material 開頁先編譯，第一次揮劍唔卡幀
 loop();
 
 addEventListener('resize', ()=>{
