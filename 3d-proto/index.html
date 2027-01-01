@@ -59,7 +59,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 app.appendChild(renderer.domElement);
 
-// 低 FOV 透視相機（遠距離窄角）≈ 正交嘅扁平側視感；相機唔郁，Z 軸鎖死
+// 低 FOV 透視相機（遠距離窄角）≈ 正交嘅扁平側視感；相機平滑跟隨騎士（clamp 喺舞台內），Z 軸鎖死
 const camera = new THREE.PerspectiveCamera(28, innerWidth/innerHeight, 0.1, 100);
 camera.position.set(0, 2.6, 15.5);
 camera.lookAt(0, 2.0, 0);
@@ -138,12 +138,14 @@ function buildKnight(){
   const skirt = cyl(.24,.32,.22, MAT.cloth); skirt.position.y = -.1; hips.add(skirt);
 
   const torso = new THREE.Group(); torso.position.y = .08; hips.add(torso); J.torso = torso;
+  const waist = box(.46,.2,.3, MAT.steelD); waist.position.y = 0; torso.add(waist); // 腰甲：同腰帶重疊， torso 傾斜嗰陣唔好開罅見空
   const chest = box(.5,.52,.34, MAT.steel); chest.position.y = .28; torso.add(chest);
   const trim = box(.52,.08,.36, MAT.gold); trim.position.y = .5; torso.add(trim);
   const gem = sph(.055, MAT.red, 8, 6); gem.position.set(.19,.3,0); torso.add(gem);
 
   // 頭（大頭 chibi）
   const neck = new THREE.Group(); neck.position.y = .56; torso.add(neck); J.head = neck;
+  const collar = cyl(.15,.19,.14, MAT.steelD); collar.position.y = 0; neck.add(collar); // 領圈：遮頸關節，頭擰嗰陣唔好見空
   const face = sph(.27, MAT.skin, 14, 11); face.position.y = .24; neck.add(face);
   const helm = sph(.295, MAT.steel, 14, 11); helm.position.y = .3; helm.scale.set(1,.82,1); neck.add(helm);
   const brim = cyl(.3,.32,.07, MAT.steelD); brim.position.y = .22; neck.add(brim);
@@ -156,17 +158,18 @@ function buildKnight(){
     const pad = sph(.13, MAT.steel); pad.position.y = .03; sh.add(pad);
     const up = box(.15,.3,.15, MAT.steelD); up.position.y = -.16; sh.add(up);
     const el = new THREE.Group(); el.position.y = -.32; sh.add(el);
+    const elb = sph(.085, MAT.steelD); el.add(elb); // 肘關節球：手肘彎到最盡都唔好開罅見空
     const fo = box(.13,.28,.13, MAT.skin); fo.position.y = -.13; el.add(fo);
     return { sh, el };
   }
   const armR = arm(1);  J.shR = armR.sh; J.elR = armR.el;   // 近鏡手：持劍
   const armL = arm(-1); J.shL = armL.sh; J.elL = armL.el;
   // 劍（跟右手肘 pivot 走）
-  const sword = new THREE.Group(); sword.position.y = -.3; armR.el.add(sword); J.sword = sword;
+  const sword = new THREE.Group(); sword.position.y = -.26; armR.el.add(sword); J.sword = sword;
   const grip = cyl(.03,.03,.16, MAT.dark, 6); grip.position.y = -.04; sword.add(grip);
   const guard = box(.05,.05,.22, MAT.gold); guard.position.y = -.13; sword.add(guard);
-  const blade = box(.035,.78,.11, MAT.steel); blade.position.y = -.53; sword.add(blade);
-  const tip = cyl(.001,.035,.12, MAT.steel, 4); tip.position.y = -.98; sword.add(tip);
+  const blade = box(.035,.74,.11, MAT.steel); blade.position.y = -.51; sword.add(blade);
+  const tip = cyl(.035,.001,.12, MAT.steel, 4); tip.position.y = -.94; sword.add(tip); // 錐尖朝外（-y）先係劍尖
   // 盾（左手）
   const shield = box(.08,.5,.42, MAT.steelD); shield.position.set(0,-.3,.06); armL.el.add(shield);
   const shTrim = box(.09,.4,.32, MAT.gold); shTrim.position.copy(shield.position); armL.el.add(shTrim);
@@ -176,6 +179,7 @@ function buildKnight(){
     const hip = new THREE.Group(); hip.position.set(0,-.16, side*.13); hips.add(hip);
     const th = box(.17,.32,.17, MAT.steelD); th.position.y = -.15; hip.add(th);
     const kn = new THREE.Group(); kn.position.y = -.32; hip.add(kn);
+    const kne = sph(.08, MAT.steelD); kn.add(kne); // 膝關節球：屈膝嗰陣唔好開罅見空
     const sn = box(.14,.3,.14, MAT.steel); sn.position.y = -.14; kn.add(sn);
     const boot = box(.26,.1,.16, MAT.dark); boot.position.set(.05,-.3,0); kn.add(boot);
     return { hip, kn };
@@ -348,8 +352,8 @@ function poseKnight(P, dt){
   L(J.shL,'z',T.shL); L(J.elL,'z',T.elL);
   L(J.hipR,'z',T.hipR); L(J.kneeR,'z',T.kneeR);
   L(J.hipL,'z',T.hipL); L(J.kneeL,'z',T.kneeL);
-  // 劍預設向下（pivot 令劍尖朝下＝收劍姿勢）
-  J.sword.rotation.z = Math.PI;
+  // 劍沿前臂方向自然垂下（劍尖向下＝收劍姿勢）；唔好加 π 翻轉，否則劍身翻入胸口/頭盔（同色同 z 重疊）會睇唔到
+  J.sword.rotation.z = 0;
 }
 
 // ===== 主更新 =====
@@ -453,15 +457,28 @@ function updateDummy(dt){
 
 // ===== 主迴圈 =====
 const clock = new THREE.Clock();
+let camX = 0, camY = 2.6; // 鏡頭跟隨狀態（平滑 lerp，唔硬跳）
 function loop(){
   requestAnimationFrame(loop);
   let dt = Math.min(clock.getDelta(), .033);
   stepParts(dt);
-  if (shake>0){
-    shake -= dt;
-    camera.position.x = (Math.random()-.5)*shake*.5;
-    camera.position.y = 2.6 + (Math.random()-.5)*shake*.4;
-  } else { camera.position.x = 0; camera.position.y = 2.6; }
+  if (shake>0) shake -= dt;
+  // 鏡頭跟隨：以騎士為主；木人樁喺附近嗰陣輕輕帶埋入鏡，唔好跟到甩咗佢；
+  // 跟隨範圍 clamp 喺舞台闊度內，唔好影到舞台外出面嘅虛空
+  {
+    const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov/2)) * camera.position.z;
+    const halfW = halfH * camera.aspect;
+    const maxCamX = Math.max(0, (STAGE_HALF + 1) - halfW); // 舞台頂 x 範圍 ±(STAGE_HALF+1)
+    let want = player.x;
+    if (Math.abs(dummy.x - player.x) < halfW * 1.5) want = player.x * .65 + dummy.x * .35;
+    want = THREE.MathUtils.clamp(want, -maxCamX, maxCamX);
+    camX += (want - camX) * (1 - Math.exp(-5 * dt));
+    camY += ((2.6 + THREE.MathUtils.clamp(player.y, 0, 4) * .22) - camY) * (1 - Math.exp(-3 * dt));
+    const shX = shake>0 ? (Math.random()-.5)*shake*.5 : 0;
+    const shY = shake>0 ? (Math.random()-.5)*shake*.4 : 0;
+    camera.position.set(camX + shX, camY + shY, 15.5);
+    camera.lookAt(camX, camY - .6, 0);
+  }
 
   if (hitstop>0){ hitstop -= dt; /* 攻受雙方凍結，粒子/鏡頭照行 */ }
   else { updatePlayer(dt); updateDummy(dt); }
