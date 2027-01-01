@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>四人亂鬥 2.5D 原型 — 3D 角色 / 2D 版面</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0b1026;position:fixed;touch-action:none;
+    font-family:-apple-system,"PingFang HK","Microsoft JhengHei",sans-serif;-webkit-user-select:none;user-select:none;}
+  #app{position:absolute;inset:0;}
+  canvas{display:block;}
+  #hud{position:absolute;top:8px;left:10px;color:#dfe8ff;font-size:12px;line-height:1.5;pointer-events:none;
+    text-shadow:0 1px 3px rgba(0,0,0,.8);opacity:.92;}
+  #hud b{color:#ffd75e;}
+  #title{position:absolute;top:8px;right:10px;color:#8fa8d8;font-size:11px;pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,.8);}
+  .pad{position:absolute;bottom:0;height:46%;display:flex;align-items:flex-end;gap:14px;padding:0 16px 20px;box-sizing:border-box;}
+  #padL{left:0;}
+  #padR{right:0;}
+  .btn{width:64px;height:64px;border-radius:50%;background:rgba(30,42,80,.45);border:2px solid rgba(160,190,255,.55);
+    color:#eaf1ff;font-size:24px;display:flex;align-items:center;justify-content:center;pointer-events:auto;}
+  .btn.on{background:rgba(255,215,94,.55);border-color:#ffd75e;}
+  .btn.big{width:76px;height:76px;font-size:15px;font-weight:700;}
+  @media (hover:hover) and (pointer:fine){ .pad{opacity:.35;} }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="hud">載入中…</div>
+<div id="title">2.5D 原型（獨立試作・唔係正式版）</div>
+<div class="pad" id="padL">
+  <div class="btn" id="bLeft">◀</div>
+  <div class="btn" id="bRight">▶</div>
+</div>
+<div class="pad" id="padR">
+  <div class="btn big" id="bAtk">攻擊</div>
+  <div class="btn big" id="bJump">跳</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// ===== 架構備註 =====
+// 正式版路線：Three.js + GLTFLoader 載入 .glb 角色（骨骼 ≤80、每頂點影響 ≤4）。
+// 本原型唔用外部 model 檔：用程式砌模組部件（頭/身/手/腳/武器分 mesh、共用材質），
+// 以 Group 節點層級模擬骨骼（shoulder/elbow/hip/knee pivot），動畫全程式驅動。
+const gltfLoader = new GLTFLoader(); // 架構預留：之後 gltfLoader.load('knight.glb', …)
+
+// ===== 基本設定：2D 版面 / 3D 人物 =====
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+app.appendChild(renderer.domElement);
+
+// 低 FOV 透視相機（遠距離窄角）≈ 正交嘅扁平側視感；相機唔郁，Z 軸鎖死
+const camera = new THREE.PerspectiveCamera(28, innerWidth/innerHeight, 0.1, 100);
+camera.position.set(0, 2.6, 15.5);
+camera.lookAt(0, 2.0, 0);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x141b3d);
+scene.fog = new THREE.Fog(0x141b3d, 18, 34);
+
+scene.add(new THREE.HemisphereLight(0xbdd2ff, 0x2a2140, 0.95));
+const sun = new THREE.DirectionalLight(0xfff2cf, 1.6);
+sun.position.set(4, 8, 6);
+scene.add(sun);
+const rim = new THREE.DirectionalLight(0x6fb7ff, 0.7);
+rim.position.set(-6, 4, -3);
+scene.add(rim);
+
+// ===== 共用材質（全場共用，唔逐件新建）=====
+const MAT = {
+  steel : new THREE.MeshStandardMaterial({ color:0xb9c6d8, roughness:.35, metalness:.75 }),
+  steelD: new THREE.MeshStandardMaterial({ color:0x77879e, roughness:.45, metalness:.7 }),
+  cloth : new THREE.MeshStandardMaterial({ color:0x2f5fd0, roughness:.8,  metalness:.05 }),
+  gold  : new THREE.MeshStandardMaterial({ color:0xffc94d, roughness:.35, metalness:.8 }),
+  skin  : new THREE.MeshStandardMaterial({ color:0xffcf9e, roughness:.7 }),
+  dark  : new THREE.MeshStandardMaterial({ color:0x2b2f3a, roughness:.85 }),
+  wood  : new THREE.MeshStandardMaterial({ color:0x9a6a3f, roughness:.9 }),
+  woodD : new THREE.MeshStandardMaterial({ color:0x6e4a2a, roughness:.9 }),
+  red   : new THREE.MeshStandardMaterial({ color:0xd84040, roughness:.7 }),
+};
+
+// ===== 舞台 =====
+const STAGE_HALF = 7;               // 版面 X 範圍
+const stage = new THREE.Group(); scene.add(stage);
+{
+  const top = new THREE.Mesh(new THREE.BoxGeometry(STAGE_HALF*2+2, .5, 3.4),
+    new THREE.MeshStandardMaterial({ color:0x3d4a75, roughness:.9 }));
+  top.position.y = -.25; stage.add(top);
+  const lip = new THREE.Mesh(new THREE.BoxGeometry(STAGE_HALF*2+2, .12, 3.5), MAT.gold);
+  lip.position.y = .02; lip.scale.set(1,.5,1); stage.add(lip);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(STAGE_HALF*2-1, 2.2, 2.4),
+    new THREE.MeshStandardMaterial({ color:0x232c52, roughness:1 }));
+  base.position.y = -1.6; stage.add(base);
+  // 遠景柱影（z=-5，唔遮人物）
+  const pilMat = new THREE.MeshStandardMaterial({ color:0x1d2650, roughness:1 });
+  for (let i=-3;i<=3;i++){
+    const p = new THREE.Mesh(new THREE.BoxGeometry(1.1, 7, 1), pilMat);
+    p.position.set(i*3.4, 3.2, -5.5); stage.add(p);
+  }
+  const moon = new THREE.Mesh(new THREE.CircleGeometry(1.15, 24),
+    new THREE.MeshBasicMaterial({ color:0xf5eeda }));
+  moon.position.set(5.4, 5.6, -7); stage.add(moon);
+}
+
+// 假圓影（跟 X、跳高縮放＋變淡）
+function makeBlobShadow(r){
+  const m = new THREE.Mesh(new THREE.CircleGeometry(r, 20),
+    new THREE.MeshBasicMaterial({ color:0x000000, transparent:true, opacity:.38, depthWrite:false }));
+  m.rotation.x = -Math.PI/2; m.position.y = .012; scene.add(m); return m;
+}
+function updateBlob(sh, x, y){
+  const t = THREE.MathUtils.clamp(1 - y/6, .35, 1);
+  sh.position.x = x; sh.scale.setScalar(t);
+  sh.material.opacity = .38 * t;
+}
+
+// ===== 砌角：chibi 騎士（約 2.2 頭身，面向 +X）=====
+function box(w,h,d,mat){ return new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat); }
+function sph(r,mat,w=12,h=9){ return new THREE.Mesh(new THREE.SphereGeometry(r,w,h), mat); }
+function cyl(rt,rb,h,mat,s=10){ return new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,s), mat); }
+
+function buildKnight(){
+  const g = new THREE.Group();
+  const J = {}; // joints（模擬骨骼 pivot）
+
+  const hips = new THREE.Group(); hips.position.y = .92; g.add(hips); J.hips = hips;
+  const belt = box(.46,.16,.3, MAT.dark); belt.position.y = .02; hips.add(belt);
+  const skirt = cyl(.24,.32,.22, MAT.cloth); skirt.position.y = -.1; hips.add(skirt);
+
+  const torso = new THREE.Group(); torso.position.y = .08; hips.add(torso); J.torso = torso;
+  const chest = box(.5,.52,.34, MAT.steel); chest.position.y = .28; torso.add(chest);
+  const trim = box(.52,.08,.36, MAT.gold); trim.position.y = .5; torso.add(trim);
+  const gem = sph(.055, MAT.red, 8, 6); gem.position.set(.19,.3,0); torso.add(gem);
+
+  // 頭（大頭 chibi）
+  const neck = new THREE.Group(); neck.position.y = .56; torso.add(neck); J.head = neck;
+  const face = sph(.27, MAT.skin, 14, 11); face.position.y = .24; neck.add(face);
+  const helm = sph(.295, MAT.steel, 14, 11); helm.position.y = .3; helm.scale.set(1,.82,1); neck.add(helm);
+  const brim = cyl(.3,.32,.07, MAT.steelD); brim.position.y = .22; neck.add(brim);
+  const crest = box(.06,.2,.3, MAT.red); crest.position.set(-.02,.52,0); neck.add(crest);
+  const eye = box(.02,.07,.16, MAT.dark); eye.position.set(.25,.22,0); neck.add(eye); // 側面眼
+
+  // 手臂：pivot 喺膊頭，rotation.z = 喺 XY 版面擺動
+  function arm(side){ // side: +1 近鏡(z+), -1 遠
+    const sh = new THREE.Group(); sh.position.set(0,.46, side*.24); torso.add(sh);
+    const pad = sph(.13, MAT.steel); pad.position.y = .03; sh.add(pad);
+    const up = box(.15,.3,.15, MAT.steelD); up.position.y = -.16; sh.add(up);
+    const el = new THREE.Group(); el.position.y = -.32; sh.add(el);
+    const fo = box(.13,.28,.13, MAT.skin); fo.position.y = -.13; el.add(fo);
+    return { sh, el };
+  }
+  const armR = arm(1);  J.shR = armR.sh; J.elR = armR.el;   // 近鏡手：持劍
+  const armL = arm(-1); J.shL = armL.sh; J.elL = armL.el;
+  // 劍（跟右手肘 pivot 走）
+  const sword = new THREE.Group(); sword.position.y = -.3; armR.el.add(sword); J.sword = sword;
+  const grip = cyl(.03,.03,.16, MAT.dark, 6); grip.position.y = -.04; sword.add(grip);
+  const guard = box(.05,.05,.22, MAT.gold); guard.position.y = -.13; sword.add(guard);
+  const blade = box(.035,.78,.11, MAT.steel); blade.position.y = -.53; sword.add(blade);
+  const tip = cyl(.001,.035,.12, MAT.steel, 4); tip.position.y = -.98; sword.add(tip);
+  // 盾（左手）
+  const shield = box(.08,.5,.42, MAT.steelD); shield.position.set(0,-.3,.06); armL.el.add(shield);
+  const shTrim = box(.09,.4,.32, MAT.gold); shTrim.position.copy(shield.position); armL.el.add(shTrim);
+
+  // 腳：pivot 喺髖，rotation.z 擺動
+  function leg(side){
+    const hip = new THREE.Group(); hip.position.set(0,-.16, side*.13); hips.add(hip);
+    const th = box(.17,.32,.17, MAT.steelD); th.position.y = -.15; hip.add(th);
+    const kn = new THREE.Group(); kn.position.y = -.32; hip.add(kn);
+    const sn = box(.14,.3,.14, MAT.steel); sn.position.y = -.14; kn.add(sn);
+    const boot = box(.26,.1,.16, MAT.dark); boot.position.set(.05,-.3,0); kn.add(boot);
+    return { hip, kn };
+  }
+  const legR = leg(1);  J.hipR = legR.hip; J.kneeR = legR.kn;
+  const legL = leg(-1); J.hipL = legL.hip; J.kneeL = legL.kn;
+
+  g.traverse(o=>{ o.frustumCulled = false; });
+  return { group:g, J };
+}
+
+// ===== 木人樁（假人靶）=====
+function buildDummy(){
+  const g = new THREE.Group();
+  const mats = [];
+  const wood = MAT.wood.clone(), woodD = MAT.woodD.clone(), red = MAT.red.clone();
+  mats.push(wood, woodD, red);
+  const post = cyl(.09,.11,1.15, woodD); post.position.y = .58; g.add(post);
+  const bodyM = cyl(.3,.34,.62, wood); bodyM.position.y = 1.28; g.add(bodyM);
+  const band = cyl(.35,.35,.1, red); band.position.y = 1.42; g.add(band);
+  const armBar = box(.16,.16,1.25, wood); armBar.position.y = 1.5; g.add(armBar);
+  const head = sph(.24, wood, 12, 9); head.position.y = 1.86; g.add(head);
+  const faceX = box(.05,.05,.3, woodD); faceX.position.set(.2,1.88,0); g.add(faceX);
+  const base = cyl(.42,.5,.14, woodD); base.position.y = .07; g.add(base);
+  g.traverse(o=>{ o.frustumCulled = false; });
+  return { group:g, mats };
+}
+
+// ===== 粒子（打擊火花 / KO 爆）=====
+const PMAX = 90;
+const pGeo = new THREE.BufferGeometry();
+const pPos = new Float32Array(PMAX*3);
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+const points = new THREE.Points(pGeo, new THREE.PointsMaterial({ color:0xffd75e, size:.14, transparent:true, opacity:.95 }));
+points.frustumCulled = false; scene.add(points);
+const parts = Array.from({length:PMAX}, ()=>({ life:0, vx:0, vy:0, vz:0, x:0, y:-99, z:0 }));
+let pNext = 0;
+function burst(x,y,n,spread=3.4,up=2.4){
+  for (let i=0;i<n;i++){
+    const p = parts[pNext]; pNext = (pNext+1)%PMAX;
+    p.x=x; p.y=y; p.z=0; p.life=.32+Math.random()*.2;
+    const a = Math.random()*Math.PI*2, s = (0.4+Math.random())*spread;
+    p.vx = Math.cos(a)*s; p.vy = Math.sin(a)*s*.7 + up*Math.random(); p.vz = (Math.random()-.5)*1.2;
+  }
+}
+function stepParts(dt){
+  for (let i=0;i<PMAX;i++){
+    const p = parts[i];
+    if (p.life>0){ p.life-=dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.z+=p.vz*dt; p.vy-=9*dt; if(p.life<=0) p.y=-99; }
+    pPos[i*3]=p.x; pPos[i*3+1]=p.y; pPos[i*3+2]=p.z;
+  }
+  pGeo.attributes.position.needsUpdate = true;
+}
+
+// 斬擊弧光
+const slash = new THREE.Mesh(new THREE.RingGeometry(.55, 1.05, 20, 1, 0, 1.9),
+  new THREE.MeshBasicMaterial({ color:0xbfe3ff, transparent:true, opacity:0, side:THREE.DoubleSide, depthWrite:false }));
+slash.visible = false; scene.add(slash);
+
+// ===== 角色狀態 =====
+const GRAV = 26, MOVE = 5.2, JUMP_V = 10.5;
+const player = {
+  ...buildKnight(), x:-2.6, y:0, vx:0, vy:0, face:1, ground:true,
+  state:'idle', t:0, runPh:0, atkDidHit:false, hurtT:0,
+};
+scene.add(player.group);
+const pShadow = makeBlobShadow(.5);
+
+const dummy = {
+  ...buildDummy(), x:2.2, y:0, vx:0, vy:0, ground:true,
+  percent:0, hurtT:0, koT:0, spin:0, flash:0, dead:false,
+};
+scene.add(dummy.group);
+const dShadow = makeBlobShadow(.5);
+
+// ===== 輸入（鍵盤 + 觸控）=====
+const input = { left:false, right:false, jump:false, atk:false };
+let jumpBuf = false, atkBuf = false;
+const KEY = { ArrowLeft:'left', KeyA:'left', ArrowRight:'right', KeyD:'right' };
+addEventListener('keydown', e=>{
+  if (KEY[e.code]) input[KEY[e.code]] = true;
+  if (['Space','ArrowUp','KeyW'].includes(e.code) && !e.repeat) jumpBuf = true;
+  if (['KeyJ','KeyF','Enter'].includes(e.code) && !e.repeat) atkBuf = true;
+  if (e.code==='KeyH' && player.state!=='hurt') startHurt();
+  if (['Space','ArrowUp','ArrowDown'].includes(e.code)) e.preventDefault();
+});
+addEventListener('keyup', e=>{ if (KEY[e.code]) input[KEY[e.code]] = false; });
+function bindBtn(id, on, off){
+  const el = document.getElementById(id);
+  const dn = e=>{ e.preventDefault(); el.classList.add('on'); on(); };
+  const up = e=>{ e.preventDefault(); el.classList.remove('on'); off && off(); };
+  el.addEventListener('pointerdown', dn);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointerleave', up);
+  el.addEventListener('pointercancel', up);
+}
+bindBtn('bLeft',  ()=>input.left=true,  ()=>input.left=false);
+bindBtn('bRight', ()=>input.right=true, ()=>input.right=false);
+bindBtn('bJump',  ()=>{ jumpBuf = true; });
+bindBtn('bAtk',   ()=>{ atkBuf = true; });
+
+// ===== 攻擊幀數據（startup / active / recovery）=====
+const ATK = { startup:.12, active:.09, recovery:.20 };
+const ATK_TOTAL = ATK.startup + ATK.active + ATK.recovery;
+let hitstop = 0, shake = 0;
+
+function startAttack(){
+  player.state = 'attack'; player.t = 0; player.atkDidHit = false;
+}
+function startHurt(){
+  if (player.state==='attack') return;
+  player.state = 'hurt'; player.hurtT = .28;
+}
+function hitDummy(){
+  const d = dummy; if (d.dead) return;
+  d.percent = Math.min(999, d.percent + 9);
+  const kb = 3.2 + d.percent * .085;                    // Smash 式：% 越高飛越遠
+  d.vx = player.face * kb; d.vy = 3.4 + d.percent * .028;
+  if (d.y > 0 || d.vy > 0) d.ground = false;
+  d.hurtT = .3; d.flash = 1;
+  hitstop = .07; shake = .12;                            // hitstop：攻受雙方一齊停
+  burst(d.x - player.face*.3, 1.35, 16);
+}
+
+// ===== 姿勢（程式動畫：joint 目標值 + blending）=====
+function poseKnight(P, dt){
+  const J = P.J, s = P.state, t = P.t;
+  const T = { // 預設 idle
+    hipsY:.92, torsoZ:0, torsoY:0, headZ:0,
+    shR:-.15, elR:-.35, shL:.15, elL:-.3,
+    hipR:.06, kneeR:.08, hipL:-.06, kneeL:.08,
+  };
+  if (s==='idle'){
+    const b = Math.sin(t*2.2)*.05;
+    T.hipsY += b*.4; T.shR += b; T.shL -= b; T.torsoZ = Math.sin(t*2.2)*.02;
+  } else if (s==='run'){
+    const p = P.runPh, sw = Math.sin(p)*.75;
+    T.hipR = sw; T.hipL = -sw;
+    T.kneeR = Math.max(0,-Math.cos(p))*.9 + .1; T.kneeL = Math.max(0, Math.cos(p))*.9 + .1;
+    T.shR = -sw*.8 - .1; T.shL = sw*.8 + .1; T.elR = -.5; T.elL = -.45;
+    T.hipsY = .9 + Math.abs(Math.sin(p))*.06; T.torsoZ = -.1; T.torsoY = -.12;
+  } else if (s==='jump'){
+    T.hipR = -.55; T.kneeR = .9; T.hipL = .35; T.kneeL = .35;
+    T.shR = -2.4; T.elR = -.4; T.shL = .9; T.elL = -.5; T.hipsY = .95;
+  } else if (s==='attack'){
+    // 幀數據：startup 擡劍蓄勢 → active 急斬 → recovery 收勢
+    if (t < ATK.startup){
+      const k = t/ATK.startup;
+      T.shR = THREE.MathUtils.lerp(-.15, -2.5, k); T.elR = -.9*k; T.torsoY = -.35*k; T.torsoZ = .08*k;
+    } else if (t < ATK.startup + ATK.active){
+      const k = (t-ATK.startup)/ATK.active;
+      T.shR = THREE.MathUtils.lerp(-2.5, .95, k*k); T.elR = -.08; T.torsoY = .3*k; T.torsoZ = -.06;
+    } else {
+      const k = (t-ATK.startup-ATK.active)/ATK.recovery;
+      T.shR = THREE.MathUtils.lerp(.95, -.15, k); T.elR = THREE.MathUtils.lerp(-.08,-.35,k);
+      T.torsoY = THREE.MathUtils.lerp(.3, 0, k);
+    }
+    T.hipR = .18; T.hipL = -.18; T.kneeR = .22; T.kneeL = .22; T.hipsY = .88;
+  } else if (s==='hurt'){
+    const k = Math.sin(Math.min(1, (0.28-P.hurtT)/0.28) * Math.PI);
+    T.torsoZ = .38*k; T.headZ = .3*k; T.shR = -1.6*k; T.shL = 1.4*k; T.elR = -.2; T.elL = -.2; T.hipsY = .9;
+  }
+  // blending：約 100ms 趨近目標（轉招唔跳格）
+  const B = 1 - Math.pow(0.0001, dt); // ≈100ms 時間常數
+  const L = (o,k,v)=>{ o.rotation.z += (v - o.rotation.z) * B; };
+  J.hips.position.y += (T.hipsY - J.hips.position.y) * B;
+  L(J.torso,'z',T.torsoZ); J.torso.rotation.y += (T.torsoY - J.torso.rotation.y) * B;
+  L(J.head,'z',T.headZ);
+  L(J.shR,'z',T.shR); L(J.elR,'z',T.elR);
+  L(J.shL,'z',T.shL); L(J.elL,'z',T.elL);
+  L(J.hipR,'z',T.hipR); L(J.kneeR,'z',T.kneeR);
+  L(J.hipL,'z',T.hipL); L(J.kneeL,'z',T.kneeL);
+  // 劍預設向下（pivot 令劍尖朝下＝收劍姿勢）
+  J.sword.rotation.z = Math.PI;
+}
+
+// ===== 主更新 =====
+const hud = document.getElementById('hud');
+let triCount = 0, hudT = 0;
+
+function updatePlayer(dt){
+  const P = player; P.t += dt;
+  if (P.state==='hurt'){
+    P.hurtT -= dt; if (P.hurtT<=0) P.state = 'idle';
+  }
+  const inAtk = P.state==='attack';
+  if (inAtk && P.t >= ATK_TOTAL) P.state = 'idle';
+
+  // 移動（攻擊中鎖腳步，保留少少前衝喺 active）
+  let mv = 0;
+  if (!inAtk && P.state!=='hurt'){
+    if (input.left)  { mv = -1; P.face = -1; }
+    if (input.right) { mv =  1; P.face =  1; }
+  }
+  P.vx = mv * MOVE;
+  if (inAtk){
+    const ph = P.t;
+    P.vx = (ph>=ATK.startup && ph<ATK.startup+ATK.active) ? P.face*2.2 : 0;
+  }
+  P.x += P.vx * dt;
+  P.x = THREE.MathUtils.clamp(P.x, -STAGE_HALF, STAGE_HALF);
+
+  // 跳
+  if (jumpBuf && P.ground && !inAtk){ P.vy = JUMP_V; P.ground = false; }
+  jumpBuf = false;
+  if (!P.ground){
+    P.vy -= GRAV*dt; P.y += P.vy*dt;
+    if (P.y<=0){ P.y=0; P.vy=0; P.ground=true; }
+  }
+  // 攻擊輸入
+  if (atkBuf && P.state!=='attack' && P.state!=='hurt') startAttack();
+  atkBuf = false;
+
+  // 狀態名（俾姿勢用）
+  if (P.state!=='attack' && P.state!=='hurt')
+    P.state = !P.ground ? 'jump' : (mv!==0 ? 'run' : 'idle');
+  if (P.state==='run') P.runPh += dt * 11;
+
+  // 攻擊命中判定（active 幀、劍範圍）
+  if (inAtk && P.t>=ATK.startup && P.t<ATK.startup+ATK.active){
+    slash.visible = true;
+    slash.position.set(P.x + P.face*1.05, 1.35 + P.y, .1);
+    slash.rotation.z = P.face>0 ? -0.6 : Math.PI+0.6 - 1.9;
+    slash.material.opacity = .85;
+    if (!P.atkDidHit){
+      const dx = (dummy.x - P.x) * P.face, dy = Math.abs((dummy.y+1.2) - (P.y+1.2));
+      if (dx > .35 && dx < 1.85 && dy < 1.3){ P.atkDidHit = true; hitDummy(); }
+    }
+  } else { slash.visible = false; }
+
+  poseKnight(P, dt);
+  P.group.position.set(P.x, P.y, 0);
+  P.group.rotation.y = P.face>0 ? -.18 : Math.PI + .18; // 微側身，有 3D 感又保持側視
+  updateBlob(pShadow, P.x, P.y);
+}
+
+function updateDummy(dt){
+  const d = dummy;
+  if (d.flash>0){
+    d.flash = Math.max(0, d.flash - dt*5);
+    d.mats.forEach(m=>m.emissive && m.emissive.setRGB(d.flash*.9, d.flash*.15, d.flash*.1));
+  }
+  if (d.dead){
+    // KO：飛出＋自轉，之後重生
+    d.koT -= dt;
+    d.x += d.vx*dt; d.y += d.vy*dt; d.vy -= GRAV*.6*dt;
+    d.group.rotation.z += d.spin*dt;
+    if (d.koT<=0){
+      d.dead=false; d.percent=0; d.x=.8; d.y=0; d.vx=d.vy=0; d.ground=true;
+      d.group.rotation.z = 0;
+      burst(d.x, 1.2, 10, 2, 1.5);
+    }
+    d.group.position.set(d.x, d.y, 0);
+    updateBlob(dShadow, d.x, Math.max(0,d.y));
+    return;
+  }
+  // 物理：俾人打飛／摩擦停低
+  if (!d.ground || Math.abs(d.vx)>.01){
+    d.x += d.vx*dt; d.y += d.vy*dt;
+    if (!d.ground){ d.vy -= GRAV*dt; if (d.y<=0){ d.y=0; d.vy=0; d.ground=true; } }
+    d.vx *= Math.pow(.02, dt); if (d.ground && Math.abs(d.vx)<.05) d.vx = 0;
+    d.x = THREE.MathUtils.clamp(d.x, -STAGE_HALF-.5, STAGE_HALF+.5);
+  }
+  // 爆炸區 → KO
+  if (Math.abs(d.x) > STAGE_HALF+.45 || d.y > 8.5){
+    d.dead = true; d.koT = .9; d.spin = (d.vx>0?-1:1)*7;
+    burst(d.x, Math.max(1,d.y), 30, 5, 3); shake = .25; hitstop = Math.max(hitstop, .09);
+  }
+  if (d.hurtT>0) d.hurtT -= dt;
+  const tilt = d.hurtT>0 ? Math.sin((d.hurtT/.3)*Math.PI) * -.4 * Math.sign(d.vx||1) : 0;
+  d.group.rotation.z = tilt;
+  d.group.position.set(d.x, d.y + (d.hurtT>0? Math.sin((d.hurtT/.3)*Math.PI)*.12 : 0), 0);
+  updateBlob(dShadow, d.x, d.y);
+}
+
+// ===== 主迴圈 =====
+const clock = new THREE.Clock();
+function loop(){
+  requestAnimationFrame(loop);
+  let dt = Math.min(clock.getDelta(), .033);
+  stepParts(dt);
+  if (shake>0){
+    shake -= dt;
+    camera.position.x = (Math.random()-.5)*shake*.5;
+    camera.position.y = 2.6 + (Math.random()-.5)*shake*.4;
+  } else { camera.position.x = 0; camera.position.y = 2.6; }
+
+  if (hitstop>0){ hitstop -= dt; /* 攻受雙方凍結，粒子/鏡頭照行 */ }
+  else { updatePlayer(dt); updateDummy(dt); }
+
+  renderer.render(scene, camera);
+  hudT += dt;
+  if (hudT > .25){
+    hudT = 0; triCount = renderer.info.render.triangles;
+    hud.innerHTML =
+      `面數 <b>${triCount.toLocaleString()}</b>（主角預算 15k–30k）<br>` +
+      `狀態 <b>${hitstop>0?'HITSTOP':player.state}</b> ｜ 木人樁 <b>${dummy.percent}%</b><br>` +
+      `鍵盤 ←→/AD 移・↑/W/空白 跳・J/F 攻擊・H 受擊示範`;
+  }
+}
+loop();
+
+addEventListener('resize', ()=>{
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
