@@ -437,10 +437,12 @@ function poseKnight(P, dt){
     // 幀數據：startup 擡劍蓄勢 → active 急斬 → recovery 收勢
     if (t < ATK.startup){
       const k = t/ATK.startup;
-      T.shR = THREE.MathUtils.lerp(-.15, -2.5, k); T.elR = -.9*k; T.torsoY = -.35*k; T.torsoZ = .08*k;
+      // 膊頭終點用 -2.5+2π：終點姿勢同 -2.5 一模一樣（差 2π），但 lerp 路徑改行正面舉劍；
+      // 用 -2.5 嗰陣關節經背脊兜過去，成個揮劍喺身後面掃，弧帶俾身體遮住睇唔到（2027-01-02 教訓）
+      T.shR = THREE.MathUtils.lerp(-.15, -2.5 + Math.PI*2, k); T.elR = -.9*k; T.torsoY = -.35*k; T.torsoZ = .08*k;
     } else if (t < ATK.startup + ATK.active){
       const k = (t-ATK.startup)/ATK.active;
-      T.shR = THREE.MathUtils.lerp(-2.5, .95, k*k); T.elR = -.08; T.torsoY = .3*k; T.torsoZ = -.06;
+      T.shR = THREE.MathUtils.lerp(-2.5 + Math.PI*2, .95, k*k); T.elR = -.08; T.torsoY = .3*k; T.torsoZ = -.06;
     } else {
       const k = (t-ATK.startup-ATK.active)/ATK.recovery;
       T.shR = THREE.MathUtils.lerp(.95, -.15, k); T.elR = THREE.MathUtils.lerp(-.08,-.35,k);
