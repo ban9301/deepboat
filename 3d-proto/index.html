@@ -150,8 +150,9 @@ function buildKnight(){
   const face = sph(.27, MAT.skin, 14, 11); face.position.y = .24; neck.add(face);
   const helm = sph(.295, MAT.steel, 14, 11); helm.position.y = .3; helm.scale.set(1,.82,1); neck.add(helm);
   const brim = cyl(.3,.32,.07, MAT.steelD); brim.position.y = .22; neck.add(brim);
+  const visor = box(.12,.05,.18, MAT.steelD); visor.position.set(.27,.3,0); neck.add(visor); // 盔簷向前（+X）：正面標記，凸出盔面 .295→.33
   const crest = box(.06,.2,.3, MAT.red); crest.position.set(-.02,.52,0); neck.add(crest);
-  const eye = box(.02,.07,.16, MAT.dark); eye.position.set(.25,.22,0); neck.add(eye); // 側面眼
+  const eye = box(.05,.07,.16, MAT.dark); eye.position.set(.25,.13,0); neck.add(eye); // 側面眼：要喺簷（y .185）之下、凸出面球表面（.247→.275），舊位 y=.22 x=.25 俾面球（表面 .269）＋簷成塊吞晒＝冇眼（2027-01-02 教訓八）
 
   // 手臂：pivot 喺膊頭，rotation.z = 喺 XY 版面擺動
   function arm(side){ // side: +1 近鏡(z+), -1 遠
@@ -418,7 +419,7 @@ function poseKnight(P, dt){
   const J = P.J, s = P.state, t = P.t;
   const T = { // 預設 idle
     hipsY:.92, torsoZ:0, torsoY:0, headZ:0,
-    shR:-.15, elR:-.35, shL:.15, elL:-.3,
+    shR:.15, elR:-.2, shL:.15, elL:-.3,
     hipR:.06, kneeR:.08, hipL:-.06, kneeL:.08,
   };
   if (s==='idle'){
@@ -428,7 +429,7 @@ function poseKnight(P, dt){
     const p = P.runPh, sw = Math.sin(p)*.75;
     T.hipR = sw; T.hipL = -sw;
     T.kneeR = Math.max(0,-Math.cos(p))*.9 + .1; T.kneeL = Math.max(0, Math.cos(p))*.9 + .1;
-    T.shR = -sw*.8 - .1; T.shL = sw*.8 + .1; T.elR = -.5; T.elL = -.45;
+    T.shR = -sw*.55 + .35; T.shL = sw*.8 + .1; T.elR = .25; T.elL = -.45; // 持劍手要前置偏置：舊值 shR=-sw*.8-.1/elR=-.5 令成個跑動周期劍尖都喺身後 −X（實測 min −1.21/max −.33），睇落似面向反方向（2027-01-02 教訓八）
     T.hipsY = .9 + Math.abs(Math.sin(p))*.06; T.torsoZ = -.1; T.torsoY = -.12;
   } else if (s==='jump'){
     T.hipR = -.55; T.kneeR = .9; T.hipL = .35; T.kneeL = .35;
@@ -439,13 +440,13 @@ function poseKnight(P, dt){
       const k = t/ATK.startup;
       // 膊頭終點用 -2.5+2π：終點姿勢同 -2.5 一模一樣（差 2π），但 lerp 路徑改行正面舉劍；
       // 用 -2.5 嗰陣關節經背脊兜過去，成個揮劍喺身後面掃，弧帶俾身體遮住睇唔到（2027-01-02 教訓）
-      T.shR = THREE.MathUtils.lerp(-.15, -2.5 + Math.PI*2, k); T.elR = -.9*k; T.torsoY = -.35*k; T.torsoZ = .08*k;
+      T.shR = THREE.MathUtils.lerp(.15, -2.5 + Math.PI*2, k); T.elR = -.9*k; T.torsoY = -.35*k; T.torsoZ = .08*k;
     } else if (t < ATK.startup + ATK.active){
       const k = (t-ATK.startup)/ATK.active;
       T.shR = THREE.MathUtils.lerp(-2.5 + Math.PI*2, .95, k*k); T.elR = -.08; T.torsoY = .3*k; T.torsoZ = -.06;
     } else {
       const k = (t-ATK.startup-ATK.active)/ATK.recovery;
-      T.shR = THREE.MathUtils.lerp(.95, -.15, k); T.elR = THREE.MathUtils.lerp(-.08,-.35,k);
+      T.shR = THREE.MathUtils.lerp(.95, .15, k); T.elR = THREE.MathUtils.lerp(-.08,-.2,k);
       T.torsoY = THREE.MathUtils.lerp(.3, 0, k);
     }
     T.hipR = .18; T.hipL = -.18; T.kneeR = .22; T.kneeL = .22; T.hipsY = .88;
