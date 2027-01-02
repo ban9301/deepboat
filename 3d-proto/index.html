@@ -612,6 +612,9 @@ function loop(){
       `鍵盤 ←→/AD 移・↑/W/空白 跳・J/F 攻擊・H 受擊示範`;
   }
 }
+// 冷啟動預捲（教訓十）：joint 初始全 0＝劍垂直向下、劍尖高 -0.08 貼地，要 ~0.35s 先 blend 到 idle 規格
+// （world-space 實測）；開頁前先捲 1s idle，第一幀已經係規格姿勢，唔好俾第一眼/截圖見到垂劍
+for (let i = 0; i < 60; i++){ player.t += 1/60; poseKnight(player, 1/60); }
 renderer.compile(scene, camera); // shader 預熱：特效 material 開頁先編譯，第一次揮劍唔卡幀
 loop();
 
