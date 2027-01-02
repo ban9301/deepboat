@@ -175,6 +175,7 @@ function buildKnight(){
   // 盾（左手）
   const shield = box(.08,.5,.42, MAT.steelD); shield.position.set(0,-.3,.06); armL.el.add(shield);
   const shTrim = box(.09,.4,.32, MAT.gold); shTrim.position.copy(shield.position); armL.el.add(shTrim);
+  shield.rotation.z = -1.3; shTrim.rotation.z = -1.3; // 左臂改前置（累積角 ~1.3）後反旋補償：盾面維持向前企正，唔好跟前臂翻成托盤朝天
 
   // 腳：pivot 喺髖，rotation.z 擺動
   function leg(side){
@@ -420,7 +421,7 @@ function poseKnight(P, dt){
   const J = P.J, s = P.state, t = P.t;
   const T = { // 預設 idle：持劍手前置抬起（Leung 規格「手向右上少少」）— 舊值 shR .15/elR -.2 令劍垂直向下、劍尖 -0.05 喺身後，idle 冇方向線索（教訓九）
     hipsY:.92, torsoZ:0, torsoY:0, headZ:0,
-    shR:1.1, elR:.6, shL:.15, elL:-.3,
+    shR:1.1, elR:.6, shL:.85, elL:.5, // 左手（盾手）都要跟朝向（Leung 規格「左手要向左」）：舊值累積角 -.15 令左臂連盾垂直吊落身側；新值累積角 1.35，左前臂指向本地 +X（facing 方向），唔使同劍一樣高但唔准指地
     hipR:.06, kneeR:.08, hipL:-.06, kneeL:.08,
   };
   if (s==='idle'){
@@ -430,7 +431,7 @@ function poseKnight(P, dt){
     const p = P.runPh, sw = Math.sin(p)*.75;
     T.hipR = sw; T.hipL = -sw;
     T.kneeR = Math.max(0,-Math.cos(p))*.9 + .1; T.kneeL = Math.max(0, Math.cos(p))*.9 + .1;
-    T.shR = -sw*.27 + 1.3; T.shL = sw*.8 + .1; T.elR = .7; T.elL = -.45; // 持劍手抬起向右上（Leung 規格）：累積角 th=torsoZ+shR+elR 全周期 ∈[1.7,2.1]，劍刃全程指右上；舊值 th∈[.09,.91] 劍刃成周期指向下（dirY 實測最差 -0.97）、後擺幀劍尖得 +0.25，截圖讀成拖身後（教訓八只量劍尖 X 冇量刃向，教訓九修正）
+    T.shR = -sw*.27 + 1.3; T.shL = -sw*.25 + 1.0; T.elR = .7; T.elL = .4; // 持劍手抬起向右上（Leung 規格）：累積角 th=torsoZ+shR+elR 全周期 ∈[1.7,2.1]，劍刃全程指右上；舊值 th∈[.09,.91] 劍刃成周期指向下（dirY 實測最差 -0.97）、後擺幀劍尖得 +0.25，截圖讀成拖身後（教訓八只量劍尖 X 冇量刃向，教訓九修正）。左手同理跟朝向：累積角 ∈[1.21,1.59] 全周期指前，舊值 sw*.8+.1/-.45 累積角 ∈[-.95,.25] 成周期垂吊（Leung 截圖嗰件垂低深色嘢）
     T.hipsY = .9 + Math.abs(Math.sin(p))*.06; T.torsoZ = -.1; T.torsoY = -.12;
   } else if (s==='jump'){
     T.hipR = -.55; T.kneeR = .9; T.hipL = .35; T.kneeL = .35;
@@ -458,13 +459,20 @@ function poseKnight(P, dt){
   // blending：一般狀態約 100ms 趨近目標（轉招唔跳格）；attack 用快混合（τ≈33ms）—
   // frame data 全程得 0.41s，100ms 混合令膊頭實測只追到起手目標 61%（2.32/3.78），
   // 企定攻擊截圖睇落似冇出招（教訓九）；判定/frame data 本身冇掂
+  // 落地解鎖節奏（Lok 教材《3D-model動作製作實戰版》）：jump 一落地開 100ms 落地窗，窗內雙膝屈 0.5 緩衝＋雙臂繼續凍結，窗完先解鎖手
+  if (P._pj && s!=='jump') P.landT = .1;
+  P._pj = s==='jump';
+  if (P.landT > 0) P.landT -= dt;
+  const inLand = P.landT > 0 && s!=='attack' && s!=='hurt';
+  if (inLand){ T.kneeR = Math.max(T.kneeR, .5); T.kneeL = Math.max(T.kneeL, .5); T.hipsY = Math.min(T.hipsY, .86); }
   const B = 1 - Math.pow(s==='attack' ? 1e-13 : 0.0001, dt);
-  const L = (o,k,v)=>{ o.rotation.z += (v - o.rotation.z) * B; };
+  const L = (o,k,v,f=B)=>{ o.rotation.z += (v - o.rotation.z) * f; };
+  const Barm = (s==='jump' || inLand) ? 0 : B; // Leung 規格：跳起/空中雙臂凍結喺起跳嗰刻姿勢（「跳起動作手有問題，手不動就ok」），落地窗完先恢復混合；腳/身照常行 jump 姿勢
   J.hips.position.y += (T.hipsY - J.hips.position.y) * B;
   L(J.torso,'z',T.torsoZ); J.torso.rotation.y += (T.torsoY - J.torso.rotation.y) * B;
   L(J.head,'z',T.headZ);
-  L(J.shR,'z',T.shR); L(J.elR,'z',T.elR);
-  L(J.shL,'z',T.shL); L(J.elL,'z',T.elL);
+  L(J.shR,'z',T.shR,Barm); L(J.elR,'z',T.elR,Barm);
+  L(J.shL,'z',T.shL,Barm); L(J.elL,'z',T.elL,Barm);
   L(J.hipR,'z',T.hipR); L(J.kneeR,'z',T.kneeR);
   L(J.hipL,'z',T.hipL); L(J.kneeL,'z',T.kneeL);
   // 劍沿前臂方向自然垂下（劍尖向下＝收劍姿勢）；唔好加 π 翻轉，否則劍身翻入胸口/頭盔（同色同 z 重疊）會睇唔到
