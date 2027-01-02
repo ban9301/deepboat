@@ -331,10 +331,11 @@ function updateVFX(dt){ // 弧帶生長＋淡出（hitstop 期間照行，凍結
 // ===== 角色狀態 =====
 const GRAV = 26, MOVE = 5.2, JUMP_V = 10.5;
 const player = {
-  ...buildKnight(), x:-2.6, y:0, vx:0, vy:0, face:1, ground:true,
+  ...buildKnight(), x:-2.6, y:0, vx:0, vy:0, face:1, yaw:-.18, ground:true,
   state:'idle', t:0, runPh:0, atkDidHit:false, slashSpawned:false, hurtT:0,
 };
 scene.add(player.group);
+player.group.rotation.y = player.yaw; // 初始朝向（face=+1），之後每幀由轉身邏輯追隨
 const pShadow = makeBlobShadow(.5);
 
 const dummy = {
@@ -417,9 +418,9 @@ function hitDummy(){
 // ===== 姿勢（程式動畫：joint 目標值 + blending）=====
 function poseKnight(P, dt){
   const J = P.J, s = P.state, t = P.t;
-  const T = { // 預設 idle
+  const T = { // 預設 idle：持劍手前置抬起（Leung 規格「手向右上少少」）— 舊值 shR .15/elR -.2 令劍垂直向下、劍尖 -0.05 喺身後，idle 冇方向線索（教訓九）
     hipsY:.92, torsoZ:0, torsoY:0, headZ:0,
-    shR:.15, elR:-.2, shL:.15, elL:-.3,
+    shR:1.1, elR:.6, shL:.15, elL:-.3,
     hipR:.06, kneeR:.08, hipL:-.06, kneeL:.08,
   };
   if (s==='idle'){
@@ -429,7 +430,7 @@ function poseKnight(P, dt){
     const p = P.runPh, sw = Math.sin(p)*.75;
     T.hipR = sw; T.hipL = -sw;
     T.kneeR = Math.max(0,-Math.cos(p))*.9 + .1; T.kneeL = Math.max(0, Math.cos(p))*.9 + .1;
-    T.shR = -sw*.55 + .35; T.shL = sw*.8 + .1; T.elR = .25; T.elL = -.45; // 持劍手要前置偏置：舊值 shR=-sw*.8-.1/elR=-.5 令成個跑動周期劍尖都喺身後 −X（實測 min −1.21/max −.33），睇落似面向反方向（2027-01-02 教訓八）
+    T.shR = -sw*.27 + 1.3; T.shL = sw*.8 + .1; T.elR = .7; T.elL = -.45; // 持劍手抬起向右上（Leung 規格）：累積角 th=torsoZ+shR+elR 全周期 ∈[1.7,2.1]，劍刃全程指右上；舊值 th∈[.09,.91] 劍刃成周期指向下（dirY 實測最差 -0.97）、後擺幀劍尖得 +0.25，截圖讀成拖身後（教訓八只量劍尖 X 冇量刃向，教訓九修正）
     T.hipsY = .9 + Math.abs(Math.sin(p))*.06; T.torsoZ = -.1; T.torsoY = -.12;
   } else if (s==='jump'){
     T.hipR = -.55; T.kneeR = .9; T.hipL = .35; T.kneeL = .35;
@@ -440,13 +441,13 @@ function poseKnight(P, dt){
       const k = t/ATK.startup;
       // 膊頭終點用 -2.5+2π：終點姿勢同 -2.5 一模一樣（差 2π），但 lerp 路徑改行正面舉劍；
       // 用 -2.5 嗰陣關節經背脊兜過去，成個揮劍喺身後面掃，弧帶俾身體遮住睇唔到（2027-01-02 教訓）
-      T.shR = THREE.MathUtils.lerp(.15, -2.5 + Math.PI*2, k); T.elR = -.9*k; T.torsoY = -.35*k; T.torsoZ = .08*k;
+      T.shR = THREE.MathUtils.lerp(1.1, -2.5 + Math.PI*2, k); T.elR = THREE.MathUtils.lerp(.6, -.9, k); T.torsoY = -.35*k; T.torsoZ = .08*k;
     } else if (t < ATK.startup + ATK.active){
       const k = (t-ATK.startup)/ATK.active;
       T.shR = THREE.MathUtils.lerp(-2.5 + Math.PI*2, .95, k*k); T.elR = -.08; T.torsoY = .3*k; T.torsoZ = -.06;
     } else {
       const k = (t-ATK.startup-ATK.active)/ATK.recovery;
-      T.shR = THREE.MathUtils.lerp(.95, .15, k); T.elR = THREE.MathUtils.lerp(-.08,-.2,k);
+      T.shR = THREE.MathUtils.lerp(.95, 1.1, k); T.elR = THREE.MathUtils.lerp(-.08,.6,k);
       T.torsoY = THREE.MathUtils.lerp(.3, 0, k);
     }
     T.hipR = .18; T.hipL = -.18; T.kneeR = .22; T.kneeL = .22; T.hipsY = .88;
@@ -454,8 +455,10 @@ function poseKnight(P, dt){
     const k = Math.sin(Math.min(1, (0.28-P.hurtT)/0.28) * Math.PI);
     T.torsoZ = .38*k; T.headZ = .3*k; T.shR = -1.6*k; T.shL = 1.4*k; T.elR = -.2; T.elL = -.2; T.hipsY = .9;
   }
-  // blending：約 100ms 趨近目標（轉招唔跳格）
-  const B = 1 - Math.pow(0.0001, dt); // ≈100ms 時間常數
+  // blending：一般狀態約 100ms 趨近目標（轉招唔跳格）；attack 用快混合（τ≈33ms）—
+  // frame data 全程得 0.41s，100ms 混合令膊頭實測只追到起手目標 61%（2.32/3.78），
+  // 企定攻擊截圖睇落似冇出招（教訓九）；判定/frame data 本身冇掂
+  const B = 1 - Math.pow(s==='attack' ? 1e-13 : 0.0001, dt);
   const L = (o,k,v)=>{ o.rotation.z += (v - o.rotation.z) * B; };
   J.hips.position.y += (T.hipsY - J.hips.position.y) * B;
   L(J.torso,'z',T.torsoZ); J.torso.rotation.y += (T.torsoY - J.torso.rotation.y) * B;
@@ -521,7 +524,13 @@ function updatePlayer(dt){
 
   poseKnight(P, dt);
   P.group.position.set(P.x, P.y, 0);
-  P.group.rotation.y = P.face>0 ? -.18 : Math.PI + .18; // 微側身，有 3D 感又保持側視
+  // 成個 model 轉身跟 facing（Leung 規格：向左行就成個人轉身，唔係淨移手）：
+  // 目標 yaw 用規範化一對（-.18 / -π+.18），兩目標之間嗰段弧經 -π/2（正面朝鏡頭嗰邊轉過去），唔經背脊；
+  // 固定速率 16 rad/s ≈0.17s 轉完 — 邏輯 facing 即時生效，只有視覺追隨，唔影響操作/判定
+  const yawT = P.face>0 ? -.18 : -Math.PI + .18;
+  const dyaw = yawT - P.yaw, yStep = 16 * dt;
+  P.yaw += Math.abs(dyaw) <= yStep ? dyaw : Math.sign(dyaw) * yStep;
+  P.group.rotation.y = P.yaw;
   updateBlob(pShadow, P.x, P.y);
 }
 
